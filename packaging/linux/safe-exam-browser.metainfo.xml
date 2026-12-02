@@ -3,6 +3,8 @@
   <id>safe-exam-browser.desktop</id>
   <name>Safe Exam Browser</name>
   <summary>Community-driven Linux edition of Safe Exam Browser</summary>
+  <summary xml:lang="es">Versión comunitaria para gnu/linux de Safe Exam Browser</summary>
+  <summary xml:lang="ca">Versió comunitaria per a gnu/linux de Safe Exam Browser</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MPL-2.0</project_license>
   <developer id="org.safeexambrowser">
@@ -13,9 +15,20 @@
   <url type="bugtracker">https://github.com/Jvr2022/seb-linux/issues</url>
   <description>
     <p>Safe Exam Browser for Linux opens .seb exam configuration files, handles seb:// and sebs:// links, and runs secured exam sessions with either Qt WebEngine or the WebKitGTK fallback backend.</p>
+    <p xml:lang="ca">El Fullejador Segur per a Exàmens pot obrir fitxers .seb amb la configuració de l'exàmen o carregar enllaços del tipus seb:// o sebs:// i proporciona un entorn el més segur possible per a examinar als alumnes.</p>
+    <p xml:lang="es">El Navegador Seguro para Exámenes puede abrir ficheros .seb con la configuraicón del examen o cargar enlacec del tipo seb:// o sebs:// y proporciona un entono lo más seguro posible para examaniar a los alumnos.</p>
   </description>
   <categories>
     <category>Education</category>
     <category>Network</category>
   </categories>
+  <icon type="stock">safe-exam-browser</icon>
+  <keywords>
+    <keyword>SEB</keyword>
+    <keyword>examenes</keyword>
+    <keyword>examens</keyword>
+    <keyword>aules</keyword>
+    <keyword>navegador</keyword>
+    <keyword>fullejador</keyword>
+  </keywords>
 </component>

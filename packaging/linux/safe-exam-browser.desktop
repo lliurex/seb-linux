@@ -2,8 +2,11 @@
 Version=1.0
 Type=Application
 Name=Safe Exam Browser
-GenericName=Secure exam browser for Linux
+Name[ca]=Fullejador segur per a exàmens
+Name[es]=Navegador seguro para exámenes
 Comment=Launch secure exams, open .seb files, and handle seb:// links
+Comment[ca]=Exàmens de forma segura obrint fitxers .seb o enllaços a recursos seb://
+Comment[es]=Exámenes de forma segura abriendo ficheros .seb o enlaces a recursos seb://
 Exec=safe-exam-browser %u
 Icon=safe-exam-browser
 Terminal=false
