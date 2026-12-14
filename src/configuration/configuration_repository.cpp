@@ -2,17 +2,25 @@
 
 #include "configuration_data/data_mapper.h"
 #include "configuration_data/data_processor.h"
+#include "configuration_data/data_validator.h"
 #include "configuration_data/data_values.h"
+#include "configuration_data/keys.h"
 #include "contracts/cryptography/i_certificate_store.h"
 #include "contracts/data_formats/i_data_parser.h"
 #include "contracts/data_formats/i_data_serializer.h"
 #include "contracts/data_resources/i_resource_loader.h"
 #include "contracts/data_resources/i_resource_saver.h"
 #include "cryptography/certificate_store.h"
+#include "cryptography/hash_algorithm.h"
+#include "cryptography/password_encryption.h"
+#include "cryptography/public_key_encryption.h"
+#include "cryptography/public_key_symmetric_encryption.h"
+#include "data_compression/gzip_compressor.h"
 #include "data_formats/binary_parser.h"
 #include "data_formats/binary_serializer.h"
 #include "data_formats/xml_parser.h"
 #include "data_formats/xml_serializer.h"
+#include "data_formats/internal_keys.h"
 #include "data_resources/file_resource_loader.h"
 #include "data_resources/file_resource_saver.h"
 #include "data_resources/network_resource_loader.h"
@@ -32,6 +40,12 @@ configuration_data::DataProcessor &dataProcessor()
     return processor;
 }
 
+configuration_data::DataValidator &dataValidator()
+{
+    static configuration_data::DataValidator validator;
+    return validator;
+}
+
 configuration_data::DataValues &dataValues()
 {
     static configuration_data::DataValues values;
@@ -42,15 +56,29 @@ configuration_data::DataValues &dataValues()
 
 ConfigurationRepository::ConfigurationRepository()
 {
-    certificateStore_ = new cryptography::CertificateStore();
-    registerParser(new data_formats::BinaryParser());
-    registerParser(new data_formats::XmlParser());
-    registerSerializer(new data_formats::BinarySerializer());
-    registerSerializer(new data_formats::XmlSerializer());
+    certificateStore_ = std::make_unique<cryptography::CertificateStore>();
+    compressor_ = std::make_unique<data_compression::GZipCompressor>();
+    hashAlgorithm_ = std::make_unique<cryptography::HashAlgorithm>();
+    passwordEncryption_ = std::make_unique<cryptography::PasswordEncryption>();
+    publicKeyEncryption_ = std::make_unique<cryptography::PublicKeyEncryption>(*certificateStore_);
+    publicKeySymmetricEncryption_ = std::make_unique<cryptography::PublicKeySymmetricEncryption>(
+        *certificateStore_, *publicKeyEncryption_, *passwordEncryption_);
+    xmlParser_ = std::make_unique<data_formats::XmlParser>(*compressor_);
+    binaryParser_ = std::make_unique<data_formats::BinaryParser>(
+        *compressor_, *hashAlgorithm_, *passwordEncryption_, *publicKeyEncryption_,
+        *publicKeySymmetricEncryption_, *xmlParser_);
+    xmlSerializer_ = std::make_unique<data_formats::XmlSerializer>();
+    binarySerializer_ = std::make_unique<data_formats::BinarySerializer>(*compressor_, *passwordEncryption_);
+    registerParser(binaryParser_.get());
+    registerParser(xmlParser_.get());
+    registerSerializer(binarySerializer_.get());
+    registerSerializer(xmlSerializer_.get());
     registerLoader(new data_resources::FileResourceLoader());
     registerLoader(new data_resources::NetworkResourceLoader(dataValues().initializeAppConfig()));
     registerSaver(new data_resources::FileResourceSaver());
 }
+
+ConfigurationRepository::~ConfigurationRepository() = default;
 
 contracts::SaveStatus ConfigurationRepository::configureClientWith(
     const QUrl &resource,
@@ -61,24 +89,47 @@ contracts::SaveStatus ConfigurationRepository::configureClientWith(
         return contracts::SaveStatus::UnexpectedError;
     }
 
-    contracts::cryptography::EncryptionParameters *encryption = nullptr;
+    std::shared_ptr<contracts::cryptography::EncryptionParameters> encryption;
     contracts::data_formats::FormatType format = contracts::data_formats::FormatType::Binary;
     QVariantMap rawData;
     if (tryParseData(data, encryption, format, rawData, password) != contracts::LoadStatus::Success) {
         return contracts::SaveStatus::UnexpectedError;
     }
 
-    if (certificateStore_ != nullptr) {
-        certificateStore_->extractAndImportIdentities(rawData);
+    certificateStore_->extractAndImportIdentities(rawData);
+
+    encryption = determineEncryptionForClientConfiguration(rawData, encryption);
+    if (encryption) {
+        format = contracts::data_formats::FormatType::Binary;
     }
 
     QByteArray serialized;
-    const contracts::SaveStatus serializeStatus = trySerializeData(rawData, format, serialized, encryption);
+    const contracts::SaveStatus serializeStatus = trySerializeData(rawData, format, serialized, encryption.get());
     if (serializeStatus != contracts::SaveStatus::Success) {
         return serializeStatus;
     }
 
     return trySaveData(QUrl::fromLocalFile(dataValues().getAppDataFilePath()), serialized);
+}
+
+std::shared_ptr<contracts::cryptography::EncryptionParameters>
+ConfigurationRepository::determineEncryptionForClientConfiguration(
+    const QVariantMap &data,
+    const std::shared_ptr<contracts::cryptography::EncryptionParameters> &current) const
+{
+    const auto it = data.constFind(configuration_data::keys::ConfigurationFile::KeepClientConfigEncryption);
+    const bool useDefaultEncryption =
+        it == data.cend() ||
+        (it.value().metaType().id() == QMetaType::Bool && !it.value().toBool());
+
+    if (!useDefaultEncryption) {
+        return current;
+    }
+
+    auto password = std::make_shared<contracts::cryptography::PasswordParameters>();
+    password->password = QStringLiteral("");
+    password->isHash = true;
+    return password;
 }
 
 contracts::AppConfig ConfigurationRepository::initializeAppConfig()
@@ -91,14 +142,14 @@ contracts::SessionConfiguration ConfigurationRepository::initializeSessionConfig
     return dataValues().initializeSessionConfiguration();
 }
 
-seb::SebSettings ConfigurationRepository::loadDefaultSettings()
+seb::settings::AppSettings ConfigurationRepository::loadDefaultSettings()
 {
     return dataValues().loadDefaultSettings();
 }
 
 contracts::LoadStatus ConfigurationRepository::tryLoadSettings(
     const QUrl &resource,
-    seb::SebSettings &settings,
+    seb::settings::AppSettings &settings,
     const contracts::cryptography::PasswordParameters *password)
 {
     settings = loadDefaultSettings();
@@ -110,7 +161,7 @@ contracts::LoadStatus ConfigurationRepository::tryLoadSettings(
         return loadStatus;
     }
 
-    contracts::cryptography::EncryptionParameters *encryption = nullptr;
+    std::shared_ptr<contracts::cryptography::EncryptionParameters> encryption;
     contracts::data_formats::FormatType format = contracts::data_formats::FormatType::Binary;
     QVariantMap rawData;
     const contracts::LoadStatus parseStatus = tryParseData(data, encryption, format, rawData, password);
@@ -118,8 +169,15 @@ contracts::LoadStatus ConfigurationRepository::tryLoadSettings(
         return parseStatus;
     }
 
-    dataMapper().map(rawData, settings);
-    dataProcessor().process(rawData, settings);
+    QVariantMap settingsData = rawData;
+    settingsData.remove(data_formats::internal_keys::RawSebData);
+
+    if (!dataValidator().validate(settingsData)) {
+        return contracts::LoadStatus::InvalidData;
+    }
+
+    dataMapper().map(settingsData, settings);
+    dataProcessor().process(settingsData, settings);
     return contracts::LoadStatus::Success;
 }
 
@@ -159,12 +217,12 @@ contracts::LoadStatus ConfigurationRepository::tryLoadData(const QUrl &resource,
 
 contracts::LoadStatus ConfigurationRepository::tryParseData(
     const QByteArray &data,
-    contracts::cryptography::EncryptionParameters *&encryption,
+    std::shared_ptr<contracts::cryptography::EncryptionParameters> &encryption,
     contracts::data_formats::FormatType &format,
     QVariantMap &rawData,
     const contracts::cryptography::PasswordParameters *password) const
 {
-    encryption = nullptr;
+    encryption.reset();
     for (const auto *parser : dataParsers_) {
         if (!parser->canParse(data)) {
             continue;

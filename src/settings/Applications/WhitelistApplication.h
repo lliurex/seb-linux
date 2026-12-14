@@ -16,7 +16,6 @@ struct WhitelistApplication
     QString DisplayName;
     QString ExecutableName;
     QString ExecutablePath;
-    QString Identifier;
     QString OriginalName;
     bool ShowInShell = true;
     QString Signature;

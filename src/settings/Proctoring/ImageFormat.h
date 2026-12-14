@@ -1,2 +1,9 @@
 #pragma once
-namespace seb::settings::proctoring { enum class ImageFormat { Jpeg, Png }; }
+namespace seb::settings::proctoring {
+enum class ImageFormat {
+    Bmp,
+    Gif,
+    Jpg,
+    Png
+};
+}

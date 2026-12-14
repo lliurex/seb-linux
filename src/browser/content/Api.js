@@ -6,11 +6,64 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-SafeExamBrowser = {
-    version: 'SEB_Windows_%%_VERSION_%%',
-    security: {
-        browserExamKey: '%%_BEK_%%',
-        configKey: '%%_CK_%%',
-        updateKeys: (callback) => callback()
+(function () {
+    'use strict';
+
+    var callbacks = Object.create(null);
+    var nextRequestId = 0;
+
+    var updateKeys = function (callback) {
+        var requestId = String(++nextRequestId);
+        if (typeof callback === 'function') {
+            callbacks[requestId] = callback;
+        }
+
+        document.dispatchEvent(new CustomEvent(
+            'seb-security-request',
+            { detail: requestId }
+        ));
+    };
+
+    document.addEventListener('seb-security-response', function (event) {
+        var response;
+        try {
+            response = JSON.parse(String(event.detail || '{}'));
+        } catch (error) {
+            return;
+        }
+
+        if (!response || !response.id) {
+            return;
+        }
+
+        window.SafeExamBrowser.security.browserExamKey =
+            response.browserExamKey || '';
+        window.SafeExamBrowser.security.configKey =
+            response.configKey || '';
+
+        var callback = callbacks[response.id];
+        delete callbacks[response.id];
+        if (typeof callback === 'function') {
+            callback();
+        }
+    });
+
+    window.SafeExamBrowser = {
+        version: window.__sebVersion || 'SEB_Linux',
+        security: {
+            browserExamKey: '',
+            configKey: '',
+            updateKeys: updateKeys
+        }
+    };
+
+    updateKeys();
+    document.addEventListener('seb-security-bridge-ready', updateKeys);
+    window.addEventListener('popstate', updateKeys);
+
+    try {
+        delete window.__sebVersion;
+    } catch (error) {
+        window.__sebVersion = undefined;
     }
-}
+}());

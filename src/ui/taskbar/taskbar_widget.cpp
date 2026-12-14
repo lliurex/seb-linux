@@ -26,7 +26,7 @@
 
 namespace seb::ui::taskbar {
 
-TaskbarWidget::TaskbarWidget(SebSession &session, const seb::SebSettings &settings, QWidget *parent)
+TaskbarWidget::TaskbarWidget(SebSession &session, QWidget *parent)
     : QWidget(parent)
     , session_(session)
 {
@@ -65,11 +65,16 @@ TaskbarWidget::TaskbarWidget(SebSession &session, const seb::SebSettings &settin
     scrollArea->setWidget(applicationContainer);
 
     audioController_ = new seb::shell::taskbar::platform::AudioController(this);
-    networkController_ = new seb::shell::taskbar::platform::NetworkController(this);
-    batteryController_ = new seb::shell::taskbar::platform::BatteryController(this);
+    networkController_ = session_.networkController();
+    batteryController_ = session_.batteryController();
     keyboardController_ = new seb::shell::taskbar::platform::KeyboardController(this);
 
-    const auto model = seb::shell::taskbar::TaskbarService::buildModel(settings, batteryController_->state().available);
+    const auto &settings = session_.settings();
+    const auto model = seb::shell::taskbar::TaskbarService::buildModel(
+        settings.UserInterface.Taskbar,
+        settings.Security,
+        settings.Proctoring,
+        batteryController_->state().available);
 
     auto *notificationContainer = new QWidget(this);
     auto *notificationLayout = new QHBoxLayout(notificationContainer);
@@ -96,8 +101,16 @@ TaskbarWidget::TaskbarWidget(SebSession &session, const seb::SebSettings &settin
             false,
             notificationContainer));
     }
-    if (model.showProctoring) {
-        notificationLayout->addWidget(new RaiseHandControl(notificationContainer));
+    if (session_.isServerSession() && settings.Server.Invigilation.ShowRaiseHandNotification) {
+        raiseHandControl_ = new RaiseHandControl(notificationContainer);
+        raiseHandControl_->setMessageRequired(
+            settings.Server.Invigilation.ForceRaiseHandMessage);
+        raiseHandControl_->setServerCallbacks(
+            [this](const QString &message, auto done) { session_.raiseServerHand(message, done); },
+            [this](auto done) { session_.lowerServerHand(done); });
+        connect(&session_, &SebSession::serverHandConfirmed,
+                raiseHandControl_, &RaiseHandControl::resetRaisedState);
+        notificationLayout->addWidget(raiseHandControl_);
     }
     layout->addWidget(notificationContainer);
 
@@ -105,9 +118,7 @@ TaskbarWidget::TaskbarWidget(SebSession &session, const seb::SebSettings &settin
     auto *systemLayout = new QHBoxLayout(systemContainer);
     systemLayout->setContentsMargins(0, 0, 0, 0);
     systemLayout->setSpacing(0);
-    if (model.showPower) {
-        systemLayout->addWidget(new BatteryControl(*batteryController_, systemContainer));
-    }
+    systemLayout->addWidget(new BatteryControl(*batteryController_, systemContainer));
     if (model.showNetwork) {
         systemLayout->addWidget(new NetworkControl(*networkController_, systemContainer));
     }

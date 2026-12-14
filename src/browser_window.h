@@ -1,6 +1,7 @@
 #pragma once
 
-#include "seb_settings.h"
+#include "settings/Browser/WindowSettings.h"
+#include "browser/contracts/i_webview.h"
 
 #include <QMainWindow>
 
@@ -14,7 +15,9 @@ class QEvent;
 class QFocusEvent;
 class QKeyEvent;
 class QLineEdit;
+class QShowEvent;
 class QTextBrowser;
+class QTimer;
 class QToolBar;
 class QWidget;
 class QUrl;
@@ -41,7 +44,7 @@ class BrowserWindow : public QMainWindow
 public:
     BrowserWindow(
         SebSession &session,
-        const seb::WindowSettings &windowSettings,
+        const seb::settings::browser::WindowSettings &windowSettings,
         const QUrl &initialUrl,
         bool isMainWindow);
     ~BrowserWindow() override;
@@ -59,26 +62,35 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
+    bool isKioskMode() const;
     void applyWindowFlags();
     void applyWindowGeometry();
+    void enforceKioskState();
+    void enforceKioskFocus();
+    void scheduleKioskFocusRecovery();
     void configureToolbar();
     void configureShortcuts();
     void findInPage();
     void navigateHome();
-    void handleNewWindowRequest(const QUrl &url, bool &handled);
+    void handleNewWindowRequest(const QUrl &url, seb::browser::contracts::IWebView *&targetView);
+    void handleBrowserCommand(seb::browser::contracts::IWebView::Command command);
+    void changeZoom(int steps);
     void reloadPage();
     void updateAddressBar(const QUrl &url);
     void notifyTaskbarStateChanged();
 
     SebSession &session_;
-    seb::WindowSettings windowSettings_;
+    seb::settings::browser::WindowSettings windowSettings_;
     std::unique_ptr<seb::browser::contracts::IWebView> view_;
     QWidget *contentContainer_ = nullptr;
     QToolBar *toolbar_ = nullptr;
     QLineEdit *addressBar_ = nullptr;
     SebTaskbar *taskbar_ = nullptr;
+    QTimer *kioskFocusTimer_ = nullptr;
     bool isMainWindow_ = false;
+    int zoomPercentage_ = 100;
 };

@@ -1,7 +1,5 @@
 #pragma once
 
-#include "../../seb_settings.h"
-
 #include <QWidget>
 
 namespace seb::shell::taskbar::platform {
@@ -36,7 +34,7 @@ class TaskbarWidget : public QWidget
     Q_OBJECT
 
 public:
-    explicit TaskbarWidget(SebSession &session, const seb::SebSettings &settings, QWidget *parent = nullptr);
+    explicit TaskbarWidget(SebSession &session, QWidget *parent = nullptr);
 
 signals:
     void quitRequested();
@@ -47,6 +45,7 @@ private:
     seb::shell::taskbar::platform::NetworkController *networkController_ = nullptr;
     seb::shell::taskbar::platform::BatteryController *batteryController_ = nullptr;
     seb::shell::taskbar::platform::KeyboardController *keyboardController_ = nullptr;
+    RaiseHandControl *raiseHandControl_ = nullptr;
 };
 
 }  // namespace seb::ui::taskbar

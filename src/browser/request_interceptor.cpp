@@ -4,10 +4,12 @@
 
 namespace seb::browser {
 
-RequestInterceptor::RequestInterceptor(const seb::SebSettings &settings)
+RequestInterceptor::RequestInterceptor(
+    const seb::settings::browser::BrowserSettings &settings,
+    std::shared_ptr<seb::configuration::contracts::cryptography::IKeyGenerator> keyGenerator)
     : settings_(settings)
-    , filter_(settings.browser.filter)
-    , keyGenerator_(settings)
+    , filter_(settings.Filter)
+    , keyGenerator_(std::move(keyGenerator))
 {
 }
 
@@ -23,11 +25,6 @@ void RequestInterceptor::interceptRequest(contracts::IRequest &request)
         return;
     }
 
-    if (requestUrl.scheme() == QStringLiteral("seb") || requestUrl.scheme() == QStringLiteral("sebs")) {
-        request.redirect(replaceSebScheme(requestUrl));
-        return;
-    }
-
     const FilterDecision decision = filter_.evaluate(requestUrl, request.resourceType());
     if (decision == FilterDecision::Block) {
         request.block(true);
@@ -35,13 +32,29 @@ void RequestInterceptor::interceptRequest(contracts::IRequest &request)
     }
 
     if (shouldAppendHeaders(request)) {
-        if (settings_.browser.sendConfigurationKey && !settings_.browser.configurationKey.isEmpty()) {
-            request.setHttpHeader("X-SafeExamBrowser-ConfigKeyHash", keyGenerator_.configurationKeyHash(requestUrl));
+        const QString encodedUrl = QString::fromLatin1(requestUrl.toEncoded(QUrl::FullyEncoded));
+        if (settings_.SendConfigurationKey) {
+            request.setHttpHeader(
+                "X-SafeExamBrowser-ConfigKeyHash",
+                keyGenerator_->calculateConfigurationKeyHash(settings_.ConfigurationKey, encodedUrl).toLatin1());
         }
-        if (settings_.browser.sendBrowserExamKey) {
-            request.setHttpHeader("X-SafeExamBrowser-RequestHash", keyGenerator_.requestHash(requestUrl));
+        if (settings_.SendBrowserExamKey) {
+            request.setHttpHeader(
+                "X-SafeExamBrowser-RequestHash",
+                keyGenerator_->calculateBrowserExamKeyHash(
+                    settings_.ConfigurationKey,
+                    settings_.BrowserExamKeySalt,
+                    encodedUrl)
+                    .toLatin1());
         }
     }
+}
+
+FilterDecision RequestInterceptor::evaluate(
+    const QUrl &url,
+    contracts::ResourceType resourceType) const
+{
+    return filter_.evaluate(url, resourceType);
 }
 
 bool RequestInterceptor::shouldAppendHeaders(const contracts::IRequest &request) const
@@ -59,17 +72,5 @@ bool RequestInterceptor::sameHost(const QUrl &lhs, const QUrl &rhs)
 {
     return lhs.isValid() && rhs.isValid() && lhs.host().compare(rhs.host(), Qt::CaseInsensitive) == 0;
 }
-
-QUrl RequestInterceptor::replaceSebScheme(const QUrl &url)
-{
-    QUrl replaced(url);
-    if (url.scheme() == QStringLiteral("seb")) {
-        replaced.setScheme(QStringLiteral("http"));
-    } else if (url.scheme() == QStringLiteral("sebs")) {
-        replaced.setScheme(QStringLiteral("https"));
-    }
-    return replaced;
-}
-
 
 }  // namespace seb::browser

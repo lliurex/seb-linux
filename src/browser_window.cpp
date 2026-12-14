@@ -1,19 +1,25 @@
 #include "browser_window.h"
 
 #include "seb_session.h"
+#include "security/kiosk_controller.h"
 #include "ui/seb_taskbar.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QAuthenticator>
+#include <QComboBox>
 #if SEB_HAS_QTWEBENGINE
 #include <QWebEngineView>
 #endif
 #include "browser/contracts/i_webview.h"
 #include "browser/contracts/i_webprofile.h"
+#include "browser/configuration_resource_detector.h"
 #include <QCloseEvent>
+#include <QDir>
 #include <QEvent>
+#include <QFileInfo>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QFocusEvent>
 #include <QFrame>
@@ -23,19 +29,50 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QScreen>
+#include <QShowEvent>
+#include <QStandardPaths>
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolBar>
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <limits>
+
 #include "browser/contracts/i_engine_provider.h"
 #include "browser/contracts/i_webview.h"
 #include "browser/contracts/i_webprofile.h"
 
+namespace {
+
+void hideFileSystemElementPath(QFileDialog &dialog)
+{
+    if (auto *label = dialog.findChild<QLabel *>(QStringLiteral("lookInLabel"))) {
+        label->hide();
+    }
+    if (auto *location = dialog.findChild<QComboBox *>(QStringLiteral("lookInCombo"))) {
+        location->hide();
+    }
+}
+
+void configureFileDialog(
+    QFileDialog &dialog,
+    bool customLocation,
+    bool showElementPath)
+{
+    const bool useNonNativeDialog = !customLocation || !showElementPath;
+    dialog.setOption(QFileDialog::DontUseNativeDialog, useNonNativeDialog);
+    if (!showElementPath && useNonNativeDialog) {
+        hideFileSystemElementPath(dialog);
+    }
+}
+
+}  // namespace
+
 BrowserWindow::BrowserWindow(
     SebSession &session,
-    const seb::WindowSettings &windowSettings,
+    const seb::settings::browser::WindowSettings &windowSettings,
     const QUrl &initialUrl,
     bool isMainWindow)
     : session_(session)
@@ -50,7 +87,13 @@ BrowserWindow::BrowserWindow(
     contentLayout->setSpacing(0);
 
     view_ = session_.engineProvider()->createWebView(session_.profile(), contentContainer_);
+    view_->configureBrowser(session_.settings(), windowSettings_);
     contentLayout->addWidget(view_->widget(), 1);
+    view_->initializeClipboard(session_.clipboard());
+    view_->initializeSebApi(
+        session_.keyGenerator(),
+        session_.settings().Browser,
+        session_.configuration().appConfig);
 
     view_->setNavigationRequestDelegate([this](const QUrl &url, bool isMainFrame) {
         if (isMainFrame && !this->shouldAllowNavigation(url)) {
@@ -59,8 +102,135 @@ BrowserWindow::BrowserWindow(
         return true;
     });
 
-    if (isMainWindow_ && session_.settings().taskbar.enableTaskbar) {
-        taskbar_ = new SebTaskbar(session_, session_.settings(), contentContainer_);
+    view_->setFileSelectionDelegate([this](int mode, const QStringList &oldFiles, const QStringList &acceptedMimeTypes) {
+        const bool save = mode == 3;
+        if (save && !session_.settings().Browser.AllowDownloads) {
+            return QStringList();
+        }
+        if (!save && !session_.settings().Browser.AllowUploads) {
+            return QStringList();
+        }
+
+        const QString baseDirectory = session_.downAndUploadDirectory();
+        const bool customLocation = session_.settings().Browser.AllowCustomDownAndUploadLocation;
+        const bool showPath = session_.settings().Browser.ShowFileSystemElementPath;
+        const QString allowed = QDir(baseDirectory).canonicalPath();
+
+        auto restrictDialogDirectory = [&](QFileDialog &dialog) {
+            if (customLocation || allowed.isEmpty()) {
+                return;
+            }
+            QObject::connect(
+                &dialog,
+                &QFileDialog::directoryEntered,
+                &dialog,
+                [&dialog, allowed](const QString &directory) {
+                    const QString canonical = QFileInfo(directory).canonicalFilePath();
+                    if (canonical != allowed &&
+                        !canonical.startsWith(allowed + QDir::separator())) {
+                        dialog.setDirectory(allowed);
+                    }
+                });
+        };
+
+        auto uniquePath = [](const QString &directory, const QString &name) {
+            QFileInfo candidate(QDir(directory).filePath(name));
+            if (!candidate.exists()) {
+                return candidate.filePath();
+            }
+
+            const QString stem = candidate.completeBaseName();
+            const QString suffix = candidate.completeSuffix();
+            for (int index = 1; index < std::numeric_limits<int>::max(); ++index) {
+                const QString numbered = suffix.isEmpty()
+                    ? QStringLiteral("%1(%2)").arg(stem).arg(index)
+                    : QStringLiteral("%1(%2).%3").arg(stem).arg(index).arg(suffix);
+                candidate.setFile(QDir(directory).filePath(numbered));
+                if (!candidate.exists()) {
+                    return candidate.filePath();
+                }
+            }
+            return QString();
+        };
+
+        QStringList selected;
+        if (save) {
+            if (customLocation) {
+                QFileDialog dialog(this, QStringLiteral("Save Download"), baseDirectory);
+                dialog.setAcceptMode(QFileDialog::AcceptSave);
+                dialog.setFileMode(QFileDialog::AnyFile);
+                configureFileDialog(dialog, customLocation, showPath);
+                restrictDialogDirectory(dialog);
+                if (dialog.exec() == QDialog::Accepted) {
+                    selected = dialog.selectedFiles();
+                }
+            } else {
+                const QString requestedName = oldFiles.value(0).trimmed();
+                const QString name = QFileInfo(requestedName).fileName().isEmpty()
+                    ? QStringLiteral("download")
+                    : QFileInfo(requestedName).fileName();
+                const QString file = uniquePath(baseDirectory, name);
+                if (!file.isEmpty()) {
+                    selected << file;
+                }
+            }
+        } else if (mode == 2) {
+            QFileDialog dialog(this, QStringLiteral("Select Upload Folder"), baseDirectory);
+            dialog.setFileMode(QFileDialog::Directory);
+            dialog.setOption(QFileDialog::ShowDirsOnly, true);
+            configureFileDialog(dialog, customLocation, showPath);
+            restrictDialogDirectory(dialog);
+            if (dialog.exec() == QDialog::Accepted) {
+                selected = dialog.selectedFiles();
+            }
+        } else if (mode == 1) {
+            QFileDialog dialog(this, QStringLiteral("Select Files to Upload"), baseDirectory);
+            dialog.setFileMode(QFileDialog::ExistingFiles);
+            configureFileDialog(dialog, customLocation, showPath);
+            restrictDialogDirectory(dialog);
+            if (!acceptedMimeTypes.isEmpty()) {
+                dialog.setMimeTypeFilters(acceptedMimeTypes);
+            }
+            if (dialog.exec() == QDialog::Accepted) {
+                selected = dialog.selectedFiles();
+            }
+        } else {
+            QFileDialog dialog(this, QStringLiteral("Select File to Upload"), baseDirectory);
+            dialog.setFileMode(QFileDialog::ExistingFile);
+            configureFileDialog(dialog, customLocation, showPath);
+            restrictDialogDirectory(dialog);
+            if (!acceptedMimeTypes.isEmpty()) {
+                dialog.setMimeTypeFilters(acceptedMimeTypes);
+            }
+            if (dialog.exec() == QDialog::Accepted) {
+                selected = dialog.selectedFiles();
+            }
+        }
+
+        if (customLocation) {
+            return selected;
+        }
+
+        if (allowed.isEmpty()) {
+            return QStringList();
+        }
+
+        selected.erase(
+            std::remove_if(selected.begin(), selected.end(), [&allowed, save](const QString &path) {
+                const QFileInfo info(path);
+                const QString canonical = save
+                    ? info.dir().canonicalPath()
+                    : info.canonicalFilePath();
+                return canonical.isEmpty() ||
+                       (canonical != allowed &&
+                        !canonical.startsWith(allowed + QDir::separator()));
+            }),
+            selected.end());
+        return selected;
+    });
+
+    if (isMainWindow_ && session_.settings().UserInterface.Taskbar.EnableTaskbar) {
+        taskbar_ = new SebTaskbar(session_, contentContainer_);
         contentLayout->addWidget(taskbar_);
     }
     setCentralWidget(contentContainer_);
@@ -81,12 +251,16 @@ BrowserWindow::BrowserWindow(
         notifyTaskbarStateChanged();
     });
     connect(view_.get(), &seb::browser::contracts::IWebView::newWindowRequested, this, &BrowserWindow::handleNewWindowRequest);
+    connect(view_.get(), &seb::browser::contracts::IWebView::commandRequested, this, &BrowserWindow::handleBrowserCommand);
+    connect(view_.get(), &seb::browser::contracts::IWebView::closeRequested, this, [this] {
+        if (!isMainWindow_) close();
+    }, Qt::QueuedConnection);
     connect(
         view_.get(),
         &seb::browser::contracts::IWebView::proxyAuthenticationRequired,
         this,
-        [this](const QUrl &, QAuthenticator *authenticator, const QString &proxyHost) {
-            session_.applyProxyAuthentication(proxyHost, authenticator);
+        [this](const QUrl &url, QAuthenticator *authenticator, const QString &proxyHost) {
+            session_.applyProxyAuthentication(url, proxyHost, authenticator);
         });
 
     if (taskbar_) {
@@ -106,6 +280,18 @@ BrowserWindow::BrowserWindow(
 
     if (view_->widget()) {
         view_->widget()->installEventFilter(this);
+    }
+
+    if (isKioskMode() && isMainWindow_) {
+        kioskFocusTimer_ = new QTimer(this);
+        kioskFocusTimer_->setSingleShot(true);
+        kioskFocusTimer_->setInterval(80);
+        connect(kioskFocusTimer_, &QTimer::timeout, this, &BrowserWindow::enforceKioskFocus);
+        connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state != Qt::ApplicationActive) {
+                scheduleKioskFocusRecovery();
+            }
+        });
     }
 
     session_.registerBrowserWindow(this);
@@ -133,15 +319,8 @@ bool BrowserWindow::shouldAllowNavigation(const QUrl &url)
         return true;
     }
 
-    const QString scheme = url.scheme().toLower();
-    if (scheme == QStringLiteral("seb") || scheme == QStringLiteral("sebs") ||
-        url.path().endsWith(QStringLiteral(".seb"), Qt::CaseInsensitive)) {
-        session_.openSebResource(url, this);
-        return false;
-    }
-
     if (session_.isQuitUrl(url)) {
-        if (session_.settings().browser.resetOnQuitUrl) {
+        if (session_.settings().Browser.ResetOnQuitUrl) {
             const QUrl home = session_.homeUrl();
             if (home.isValid()) {
                 view_->setUrl(home);
@@ -149,15 +328,27 @@ bool BrowserWindow::shouldAllowNavigation(const QUrl &url)
             return false;
         }
 
-        if (session_.settings().browser.confirmQuitUrl && !session_.confirmQuitUrl(this)) {
+        if (session_.settings().Browser.ConfirmQuitUrl && !session_.confirmQuitUrl(this)) {
             return false;
         }
 
-        if (session_.requestApplicationQuit(
-                this,
-                QStringLiteral("Enter the quit password to close this exam session."))) {
-            QApplication::quit();
-        }
+        // Per official SEB behavior, navigating to the configured quitURL (e.g. Moodle's
+        // "Quit Safe Exam Browser" button shown after submitting a quiz) exits cleanly
+        // without requiring the teacher's quit password.
+        QApplication::quit();
+        return false;
+    }
+
+    if (!session_.isMainNavigationAllowed(url)) {
+        return false;
+    }
+
+    if (url.isLocalFile()) {
+        return false;
+    }
+
+    if (seb::browser::ConfigurationResourceDetector::isConfigurationResource(url)) {
+        view_->download(seb::browser::ConfigurationResourceDetector::downloadUrl(url));
         return false;
     }
 
@@ -177,17 +368,12 @@ QString BrowserWindow::taskbarTitle() const
 
 void BrowserWindow::changeEvent(QEvent *event)
 {
-    if (!windowSettings_.allowMinimize &&
-        event->type() == QEvent::WindowStateChange &&
-        isMinimized()) {
-        QTimer::singleShot(0, this, [this] {
-            showNormal();
-            raise();
-            activateWindow();
-        });
-    }
-
     QMainWindow::changeEvent(event);
+    if (isKioskMode() && isMainWindow_ && event->type() == QEvent::WindowStateChange) {
+        if (isMinimized() || !isFullScreen()) {
+            QTimer::singleShot(0, this, &BrowserWindow::enforceKioskState);
+        }
+    }
     notifyTaskbarStateChanged();
 }
 
@@ -201,7 +387,8 @@ void BrowserWindow::closeEvent(QCloseEvent *event)
     if (session_.requestApplicationQuit(
             this,
             QStringLiteral("Enter the quit password to close this exam session."))) {
-        event->accept();
+        event->ignore();
+        QApplication::quit();
         return;
     }
 
@@ -213,63 +400,58 @@ void BrowserWindow::keyPressEvent(QKeyEvent *event)
     const bool ctrl = event->modifiers().testFlag(Qt::ControlModifier);
     const bool shift = event->modifiers().testFlag(Qt::ShiftModifier);
     const bool alt = event->modifiers().testFlag(Qt::AltModifier);
-    const bool devBypass = session_.settings().devBypass;
 
     if (event->key() == Qt::Key_F11) {
-        if (devBypass) {
-            if (isFullScreen()) {
-                showNormal();
-                if (toolbar_) toolbar_->show();
-                if (taskbar_) taskbar_->show();
-            } else {
-                showFullScreen();
-                if (toolbar_) toolbar_->hide();
-                if (taskbar_) taskbar_->show();
-            }
-        }
         event->accept();
         return;
     }
 
-    if (!windowSettings_.allowReloading &&
-        (event->key() == Qt::Key_F5 || (ctrl && event->key() == Qt::Key_R)) &&
-        !devBypass) {
+    if (isKioskMode() &&
+        (event->key() == Qt::Key_Meta ||
+         event->key() == Qt::Key_Super_L ||
+         event->key() == Qt::Key_Super_R ||
+         (alt && (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab || event->key() == Qt::Key_F4 ||
+                  event->key() == Qt::Key_F2 || event->key() == Qt::Key_F3 || event->key() == Qt::Key_Space)))) {
         event->accept();
         return;
     }
 
-    if (!windowSettings_.allowBackwardNavigation &&
-        ((alt && event->key() == Qt::Key_Left) || event->key() == Qt::Key_Backspace) &&
-        !devBypass) {
+    if (!windowSettings_.AllowReloading &&
+        (event->key() == Qt::Key_F5 || (ctrl && event->key() == Qt::Key_R))) {
         event->accept();
         return;
     }
 
-    if (!windowSettings_.allowForwardNavigation && (alt && event->key() == Qt::Key_Right) && !devBypass) {
+    if (!windowSettings_.AllowBackwardNavigation &&
+        ((alt && event->key() == Qt::Key_Left) || event->key() == Qt::Key_Backspace)) {
         event->accept();
         return;
     }
 
-    if (!session_.settings().browser.allowPrint && ctrl && event->key() == Qt::Key_P && !devBypass) {
+    if (!windowSettings_.AllowForwardNavigation && (alt && event->key() == Qt::Key_Right)) {
         event->accept();
         return;
     }
 
-    if (!session_.settings().browser.allowFind && ctrl && event->key() == Qt::Key_F && !devBypass) {
+    if (!session_.settings().Browser.AllowPrint && ctrl && event->key() == Qt::Key_P) {
         event->accept();
         return;
     }
 
-    if (!session_.settings().browser.allowPageZoom &&
+    if (!session_.settings().Browser.AllowFind && ctrl && event->key() == Qt::Key_F) {
+        event->accept();
+        return;
+    }
+
+    if (!session_.settings().Browser.AllowPageZoom &&
         ctrl &&
         (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal || event->key() == Qt::Key_Minus ||
-         event->key() == Qt::Key_0) &&
-        !devBypass) {
+         event->key() == Qt::Key_0)) {
         event->accept();
         return;
     }
 
-    if (!windowSettings_.allowDeveloperConsole && event->key() == Qt::Key_F12 && !devBypass) {
+    if (!windowSettings_.AllowDeveloperConsole && event->key() == Qt::Key_F12) {
         event->accept();
         return;
     }
@@ -297,6 +479,23 @@ void BrowserWindow::focusInEvent(QFocusEvent *event)
 void BrowserWindow::focusOutEvent(QFocusEvent *event)
 {
     QMainWindow::focusOutEvent(event);
+    if (isKioskMode() && isMainWindow_) {
+        scheduleKioskFocusRecovery();
+    }
+}
+
+void BrowserWindow::showEvent(QShowEvent *event)
+{
+    QMainWindow::showEvent(event);
+    if (isKioskMode()) {
+        QTimer::singleShot(0, this, [this] {
+            if (isMainWindow_) {
+                enforceKioskState();
+            } else {
+                seb::security::KioskController::applyToWindow(this, false);
+            }
+        });
+    }
 }
 
 bool BrowserWindow::eventFilter(QObject *watched, QEvent *event)
@@ -304,46 +503,98 @@ bool BrowserWindow::eventFilter(QObject *watched, QEvent *event)
     return QMainWindow::eventFilter(watched, event);
 }
 
+bool BrowserWindow::isKioskMode() const
+{
+    return session_.isKioskMode();
+}
+
+void BrowserWindow::enforceKioskState()
+{
+    if (!isKioskMode() || !isMainWindow_ || !isVisible() || !isEnabled()) {
+        return;
+    }
+
+    if (isMinimized()) {
+        setWindowState(windowState() & ~Qt::WindowMinimized);
+    }
+
+    if (const QScreen *screen = QGuiApplication::primaryScreen()) {
+        setGeometry(screen->geometry());
+    }
+
+    if (!isFullScreen()) {
+        showFullScreen();
+    }
+
+    seb::security::KioskController::applyToWindow(this, true);
+}
+
+void BrowserWindow::scheduleKioskFocusRecovery()
+{
+    if (kioskFocusTimer_ && isKioskMode() && isMainWindow_ && isVisible() && isEnabled()) {
+        kioskFocusTimer_->start();
+    }
+}
+
+void BrowserWindow::enforceKioskFocus()
+{
+    if (!isKioskMode() || !isMainWindow_ || !isVisible() || !isEnabled()) {
+        return;
+    }
+    if (!session_.settings().Applications.Whitelist.isEmpty()) {
+        return;
+    }
+    if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) {
+        return;
+    }
+    if (QApplication::activeWindow() != nullptr &&
+        QGuiApplication::applicationState() == Qt::ApplicationActive) {
+        return;
+    }
+
+    seb::security::KioskController::enforceWindowFocus(this);
+}
+
 void BrowserWindow::applyWindowFlags()
 {
-    setWindowFlag(Qt::WindowStaysOnTopHint, windowSettings_.alwaysOnTop);
-    setWindowFlag(Qt::FramelessWindowHint, windowSettings_.frameless);
-    if (!windowSettings_.allowMinimize) {
-        setWindowFlag(Qt::WindowMinimizeButtonHint, false);
+    if (isKioskMode()) {
+        if (isMainWindow_) {
+            setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+        } else {
+            setWindowFlags(
+                (windowFlags() | Qt::WindowStaysOnTopHint) &
+                ~Qt::WindowMinimizeButtonHint);
+        }
+        return;
     }
+    setWindowFlag(Qt::WindowMinimizeButtonHint, true);
 }
 
 void BrowserWindow::applyWindowGeometry()
 {
     const QScreen *screen = QGuiApplication::primaryScreen();
     const QRect available = screen ? screen->availableGeometry() : QRect(100, 100, 1280, 800);
-    const QRect screenGeometry = screen ? screen->geometry() : available;
 
-    if (windowSettings_.fullScreenMode) {
-        resize(available.size());
+    if (windowSettings_.FullScreenMode || (isMainWindow_ && isKioskMode())) {
+        const QRect fullGeometry = screen ? screen->geometry() : available;
+        setGeometry(fullGeometry);
         showFullScreen();
-        return;
-    }
-
-    if (windowSettings_.frameless && windowSettings_.alwaysOnTop) {
-        setGeometry(screenGeometry);
-        showMaximized();
         return;
     }
 
     int width = available.width();
     int height = available.height();
 
-    if (windowSettings_.absoluteWidth > 0) {
-        width = windowSettings_.absoluteWidth;
-    } else if (windowSettings_.relativeWidth > 0) {
-        width = (available.width() * windowSettings_.relativeWidth) / 100;
+    if (windowSettings_.AbsoluteWidth.has_value()) {
+        width = *windowSettings_.AbsoluteWidth;
+    } else if (windowSettings_.RelativeWidth.has_value()) {
+        width = (available.width() * *windowSettings_.RelativeWidth) / 100;
     }
 
-    if (windowSettings_.absoluteHeight > 0) {
-        height = windowSettings_.absoluteHeight;
-    } else if (windowSettings_.relativeHeight > 0) {
-        height = (available.height() * windowSettings_.relativeHeight) / 100;
+    if (windowSettings_.AbsoluteHeight.has_value()) {
+        height = *windowSettings_.AbsoluteHeight;
+    } else if (windowSettings_.RelativeHeight.has_value()) {
+        height = (available.height() * *windowSettings_.RelativeHeight) / 100;
     }
 
     width = qMin(width, available.width());
@@ -351,14 +602,14 @@ void BrowserWindow::applyWindowGeometry()
     resize(width, height);
 
     int x = available.x();
-    switch (windowSettings_.position) {
-    case seb::WindowPosition::Left:
+    switch (windowSettings_.Position) {
+    case seb::settings::browser::WindowPosition::Left:
         x = available.left();
         break;
-    case seb::WindowPosition::Center:
+    case seb::settings::browser::WindowPosition::Center:
         x = available.left() + (available.width() - width) / 2;
         break;
-    case seb::WindowPosition::Right:
+    case seb::settings::browser::WindowPosition::Right:
         x = available.right() - width + 1;
         break;
     }
@@ -370,10 +621,10 @@ void BrowserWindow::applyWindowGeometry()
 void BrowserWindow::configureToolbar()
 {
     const bool showToolbar =
-        windowSettings_.showToolbar ||
-        windowSettings_.allowAddressBar ||
-        windowSettings_.showHomeButton ||
-        windowSettings_.showReloadButton;
+        windowSettings_.ShowToolbar ||
+        windowSettings_.AllowAddressBar ||
+        windowSettings_.ShowHomeButton ||
+        windowSettings_.ShowReloadButton;
 
     if (!showToolbar) {
         return;
@@ -383,33 +634,33 @@ void BrowserWindow::configureToolbar()
     toolbar_->setMovable(false);
 
     auto *backAction = toolbar_->addAction(QStringLiteral("Back"));
-    backAction->setEnabled(windowSettings_.allowBackwardNavigation);
+    backAction->setEnabled(windowSettings_.AllowBackwardNavigation);
     connect(backAction, &QAction::triggered, this, [this] {
-        if (windowSettings_.allowBackwardNavigation) {
+        if (windowSettings_.AllowBackwardNavigation) {
             view_->back();
         }
     });
 
     auto *forwardAction = toolbar_->addAction(QStringLiteral("Forward"));
-    forwardAction->setEnabled(windowSettings_.allowForwardNavigation);
+    forwardAction->setEnabled(windowSettings_.AllowForwardNavigation);
     connect(forwardAction, &QAction::triggered, this, [this] {
-        if (windowSettings_.allowForwardNavigation) {
+        if (windowSettings_.AllowForwardNavigation) {
             view_->forward();
         }
     });
 
-    if (windowSettings_.showReloadButton) {
+    if (windowSettings_.ShowReloadButton) {
         auto *reloadAction = toolbar_->addAction(QStringLiteral("Reload"));
-        reloadAction->setEnabled(windowSettings_.allowReloading);
+        reloadAction->setEnabled(windowSettings_.AllowReloading);
         connect(reloadAction, &QAction::triggered, this, &BrowserWindow::reloadPage);
     }
 
-    if (windowSettings_.showHomeButton && session_.homeUrl().isValid()) {
+    if (windowSettings_.ShowHomeButton && session_.homeUrl().isValid()) {
         auto *homeAction = toolbar_->addAction(QStringLiteral("Home"));
         connect(homeAction, &QAction::triggered, this, &BrowserWindow::navigateHome);
     }
 
-    if (windowSettings_.allowAddressBar) {
+    if (windowSettings_.AllowAddressBar) {
         addressBar_ = new QLineEdit(toolbar_);
         addressBar_->setClearButtonEnabled(true);
         addressBar_->setPlaceholderText(QStringLiteral("Enter exam URL"));
@@ -436,7 +687,7 @@ void BrowserWindow::configureShortcuts()
     backAction->setShortcut(QKeySequence::Back);
     addAction(backAction);
     connect(backAction, &QAction::triggered, this, [this] {
-        if (windowSettings_.allowBackwardNavigation) {
+        if (windowSettings_.AllowBackwardNavigation) {
             view_->back();
         }
     });
@@ -445,7 +696,7 @@ void BrowserWindow::configureShortcuts()
     forwardAction->setShortcut(QKeySequence::Forward);
     addAction(forwardAction);
     connect(forwardAction, &QAction::triggered, this, [this] {
-        if (windowSettings_.allowForwardNavigation) {
+        if (windowSettings_.AllowForwardNavigation) {
             view_->forward();
         }
     });
@@ -459,12 +710,27 @@ void BrowserWindow::configureShortcuts()
     devToolsAction->setShortcut(QKeySequence(Qt::Key_F12));
     addAction(devToolsAction);
     connect(devToolsAction, &QAction::triggered, this, [this] {
-        if (windowSettings_.allowDeveloperConsole && view_) {
+        if (windowSettings_.AllowDeveloperConsole && view_) {
             view_->openDevTools();
         }
     });
 
-    if (windowSettings_.allowAddressBar && addressBar_) {
+    using Command = seb::browser::contracts::IWebView::Command;
+    const QList<QPair<QKeySequence, Command>> commands{
+        {QKeySequence(Qt::CTRL | Qt::Key_Plus), Command::ZoomIn},
+        {QKeySequence(Qt::CTRL | Qt::Key_Equal), Command::ZoomIn},
+        {QKeySequence(Qt::CTRL | Qt::Key_Minus), Command::ZoomOut},
+        {QKeySequence(Qt::CTRL | Qt::Key_0), Command::ZoomReset},
+        {QKeySequence::Print, Command::Print},
+        {QKeySequence(Qt::ALT | Qt::Key_Home), Command::Home}};
+    for (const auto &entry : commands) {
+        auto *action = new QAction(this);
+        action->setShortcut(entry.first);
+        addAction(action);
+        connect(action, &QAction::triggered, this, [this, command = entry.second] { handleBrowserCommand(command); });
+    }
+
+    if (windowSettings_.AllowAddressBar && addressBar_) {
         auto *focusAddressBar = new QAction(this);
         focusAddressBar->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
         addAction(focusAddressBar);
@@ -477,7 +743,7 @@ void BrowserWindow::configureShortcuts()
 
 void BrowserWindow::findInPage()
 {
-    if (!session_.settings().browser.allowFind) {
+    if (!session_.settings().Browser.AllowFind) {
         return;
     }
 
@@ -520,48 +786,59 @@ void BrowserWindow::navigateHome()
 
 
 
-void BrowserWindow::handleNewWindowRequest(const QUrl &target, bool &handled)
+void BrowserWindow::handleNewWindowRequest(const QUrl &target, seb::browser::contracts::IWebView *&targetView)
 {
     bool openInSameWindow = false;
-    const QUrl opener = view_->url();
-
-    const QString scheme = target.scheme().toLower();
-    if (scheme == QStringLiteral("seb") || scheme == QStringLiteral("sebs") ||
-        target.path().endsWith(QStringLiteral(".seb"), Qt::CaseInsensitive)) {
-        session_.openSebResource(target, this);
-        handled = true;
-        return;
-    }
-
-    if (!session_.isPopupAllowed(opener, target, &openInSameWindow)) {
-        handled = true; // Blocked popup
-        return;
-    }
-
+    if (!session_.isMainNavigationAllowed(target) ||
+        !session_.isPopupAllowed(view_->url(), target, &openInSameWindow)) return;
+    if (!shouldAllowNavigation(target)) return;
     if (openInSameWindow) {
-        if (view_) {
-            view_->setUrl(target);
-        } else {
-            // Unlikely to hit this branch unless we are in the compat window
-        }
-        handled = true;
+        targetView = view_.get();
         return;
     }
+    auto *window = session_.createWindow(QUrl(), false);
+    targetView = window->view_.get();
+    window->show();
+}
 
-    auto *window = session_.createWindow(target, false);
-    if (window) {
-        window->show();
+void BrowserWindow::changeZoom(int steps)
+{
+    if (!session_.settings().Browser.AllowPageZoom) return;
+    zoomPercentage_ = steps == 0 ? 100 : qBound(25, zoomPercentage_ + steps * 5, 300);
+    view_->setZoomFactor(zoomPercentage_ / 100.0);
+}
+
+void BrowserWindow::handleBrowserCommand(seb::browser::contracts::IWebView::Command command)
+{
+    if (!isEnabled()) return;
+    using Command = seb::browser::contracts::IWebView::Command;
+    switch (command) {
+    case Command::Back: if (windowSettings_.AllowBackwardNavigation) view_->back(); break;
+    case Command::Forward: if (windowSettings_.AllowForwardNavigation) view_->forward(); break;
+    case Command::Reload: reloadPage(); break;
+    case Command::Find: findInPage(); break;
+    case Command::Home: navigateHome(); break;
+    case Command::FocusAddressBar:
+        if (windowSettings_.AllowAddressBar && addressBar_) { addressBar_->setFocus(); addressBar_->selectAll(); }
+        break;
+    case Command::ZoomIn: changeZoom(1); break;
+    case Command::ZoomOut: changeZoom(-1); break;
+    case Command::ZoomReset: changeZoom(0); break;
+    case Command::Print: if (session_.settings().Browser.AllowPrint) view_->print(); break;
+    case Command::DeveloperTools: if (windowSettings_.AllowDeveloperConsole) view_->openDevTools(); break;
+    case Command::Quit:
+        if (isMainWindow_ && session_.requestApplicationQuit(this, QStringLiteral("Enter the quit password to close this exam session."))) QApplication::quit();
+        break;
     }
-    handled = true;
 }
 
 void BrowserWindow::reloadPage()
 {
-    if (!windowSettings_.allowReloading) {
+    if (!windowSettings_.AllowReloading) {
         return;
     }
 
-    if (windowSettings_.showReloadWarning && !session_.confirmReload(this)) {
+    if (windowSettings_.ShowReloadWarning && !session_.confirmReload(this)) {
         return;
     }
 

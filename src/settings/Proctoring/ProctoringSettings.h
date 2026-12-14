@@ -1,6 +1,5 @@
 #pragma once
 
-#include "MetaDataSettings.h"
 #include "ScreenProctoringSettings.h"
 
 namespace seb::settings::proctoring {
@@ -8,7 +7,8 @@ namespace seb::settings::proctoring {
 struct ProctoringSettings
 {
     bool Enabled = false;
-    MetaDataSettings MetaData;
+    bool ShowDisclaimer = true;
+    bool ShowTaskbarNotification = true;
     ScreenProctoringSettings ScreenProctoring;
 };
 

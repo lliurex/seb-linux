@@ -1,9 +1,10 @@
 #pragma once
 
-#include "../seb_settings.h"
+#include "../settings/Browser/BrowserSettings.h"
 
 namespace seb::browser {
 
-void applyWebEngineEnvironment(const seb::SebSettings &settings);
+bool applyWebEngineEnvironment(const seb::settings::browser::BrowserSettings &settings, QString *error = nullptr);
+void freezeWebEngineEnvironment();
 
 }  // namespace seb::browser

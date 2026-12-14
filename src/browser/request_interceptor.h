@@ -1,28 +1,33 @@
 #pragma once
 
-#include "../seb_settings.h"
-#include "key_generator.h"
+#include "../settings/Browser/BrowserSettings.h"
+#include "../configuration/contracts/cryptography/i_key_generator.h"
 #include "request_filter.h"
 
 #include "contracts/i_request_interceptor.h"
+#include <memory>
 
 namespace seb::browser {
 
 class RequestInterceptor : public contracts::IRequestInterceptor
 {
 public:
-    explicit RequestInterceptor(const seb::SebSettings &settings);
+    RequestInterceptor(
+        const seb::settings::browser::BrowserSettings &settings,
+        std::shared_ptr<seb::configuration::contracts::cryptography::IKeyGenerator> keyGenerator);
 
     void interceptRequest(contracts::IRequest &request) override;
+    FilterDecision evaluate(
+        const QUrl &url,
+        contracts::ResourceType resourceType) const;
 
 private:
     bool shouldAppendHeaders(const contracts::IRequest &request) const;
     static bool sameHost(const QUrl &lhs, const QUrl &rhs);
-    static QUrl replaceSebScheme(const QUrl &url);
 
-    seb::SebSettings settings_;
+    seb::settings::browser::BrowserSettings settings_;
     RequestFilter filter_;
-    KeyGenerator keyGenerator_;
+    std::shared_ptr<seb::configuration::contracts::cryptography::IKeyGenerator> keyGenerator_;
 };
 
 }  // namespace seb::browser

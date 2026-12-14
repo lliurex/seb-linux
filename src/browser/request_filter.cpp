@@ -1,66 +1,68 @@
 #include "request_filter.h"
 
-#include <QRegularExpression>
-#include <QUrl>
+#include "filters/rules/regex_rule.h"
+#include "filters/rules/simplified_rule.h"
+
+#include <QDebug>
 
 namespace seb::browser {
-namespace {
-
-QString wildcardToRegexPattern(const QString &expression)
-{
-    QString pattern = QRegularExpression::escape(expression);
-    pattern.replace(QStringLiteral("\\*"), QStringLiteral(".*"));
-    pattern.replace(QStringLiteral("\\?"), QStringLiteral("."));
-    return QStringLiteral("^%1$").arg(pattern);
-}
-
-}  // namespace
-
-RequestFilter::RequestFilter(const seb::FilterSettings &settings)
+RequestFilter::RequestFilter(const seb::settings::browser::FilterSettings &settings)
     : settings_(settings)
 {
-    allowRules_.reserve(settings.rules.size());
-    blockRules_.reserve(settings.rules.size());
-    for (const seb::FilterRuleSettings &rule : settings.rules) {
-        const QRegularExpression expression = compileRule(rule);
-        if (expression.isValid()) {
-            if (rule.result == seb::FilterResult::Allow) {
-                allowRules_.push_back({expression, rule.result});
-            } else {
-                blockRules_.push_back({expression, rule.result});
+    allowRules_.reserve(settings.Rules.size());
+    blockRules_.reserve(settings.Rules.size());
+    for (const auto &rule : settings.Rules) {
+        if (!rule.Active) {
+            continue;
+        }
+
+        std::unique_ptr<filters::rules::IRule> compiled;
+        if (rule.Type == seb::settings::browser::filter::FilterRuleType::Regex) {
+            auto candidate = std::make_unique<filters::rules::RegexRule>(rule.Expression);
+            if (!candidate->isValid()) {
+                qWarning() << "Ignoring invalid SEB regular-expression filter rule:" << rule.Expression;
+                continue;
             }
+            compiled = std::move(candidate);
+        } else {
+            auto candidate = std::make_unique<filters::rules::SimplifiedRule>(rule.Expression);
+            if (!candidate->isValid()) {
+                qWarning() << "Ignoring invalid SEB simplified filter rule:" << rule.Expression;
+                continue;
+            }
+            compiled = std::move(candidate);
+        }
+
+        LoadedRule loaded{std::move(compiled), rule.Result};
+        if (rule.Result == seb::settings::browser::filter::FilterResult::Allow) {
+            allowRules_.push_back(std::move(loaded));
+        } else {
+            blockRules_.push_back(std::move(loaded));
         }
     }
-}
-
-QRegularExpression RequestFilter::compileRule(const seb::FilterRuleSettings &rule)
-{
-    switch (rule.type) {
-    case seb::FilterRuleType::Regex:
-        return QRegularExpression(rule.expression, QRegularExpression::CaseInsensitiveOption);
-    case seb::FilterRuleType::Simplified:
-        return QRegularExpression(wildcardToRegexPattern(rule.expression), QRegularExpression::CaseInsensitiveOption);
-    }
-
-    return {};
 }
 
 FilterDecision RequestFilter::evaluate(const QUrl &url, contracts::ResourceType resourceType) const
 {
     const bool mainRequest = isMainRequest(resourceType);
-    if ((mainRequest && !settings_.processMainRequests) || (!mainRequest && !settings_.processContentRequests)) {
+    if ((mainRequest && !settings_.ProcessMainRequests) ||
+        (!mainRequest && !settings_.ProcessContentRequests)) {
         return FilterDecision::NoMatch;
     }
 
-    const QString decoded = QUrl::fromPercentEncoding(url.toEncoded());
-    for (const CompiledRule &rule : blockRules_) {
-        if (rule.expression.match(decoded).hasMatch()) {
+    if (mainRequest &&
+        url.scheme().compare(QStringLiteral("chrome-extension"), Qt::CaseInsensitive) == 0) {
+        return FilterDecision::NoMatch;
+    }
+
+    for (const LoadedRule &rule : blockRules_) {
+        if (rule.rule->isMatch(url)) {
             return FilterDecision::Block;
         }
     }
 
-    for (const CompiledRule &rule : allowRules_) {
-        if (rule.expression.match(decoded).hasMatch()) {
+    for (const LoadedRule &rule : allowRules_) {
+        if (rule.rule->isMatch(url)) {
             return FilterDecision::Allow;
         }
     }

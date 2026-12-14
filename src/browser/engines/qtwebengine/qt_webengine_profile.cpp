@@ -1,5 +1,6 @@
 #include "../../webengine_compat.h"
 #include "qt_webengine_profile.h"
+#include "browser/webengine_environment.h"
 
 
 #if SEB_HAS_QTWEBENGINE
@@ -8,6 +9,8 @@
 #include <QWebEngineSettings>
 #include <QWebEngineUrlRequestInterceptor>
 #include <QWebEngineUrlRequestInfo>
+#include <QDir>
+#include <utility>
 
 namespace seb::browser {
 
@@ -47,9 +50,9 @@ private:
 class NativeRequestInterceptor : public QWebEngineUrlRequestInterceptor
 {
 public:
-    explicit NativeRequestInterceptor(contracts::IRequestInterceptor *abstractInterceptor, QObject *parent = nullptr)
+    explicit NativeRequestInterceptor(std::shared_ptr<contracts::IRequestInterceptor> abstractInterceptor, QObject *parent = nullptr)
         : QWebEngineUrlRequestInterceptor(parent)
-        , abstractInterceptor_(abstractInterceptor)
+        , abstractInterceptor_(std::move(abstractInterceptor))
     {
     }
 
@@ -62,28 +65,83 @@ public:
     }
 
 private:
-    contracts::IRequestInterceptor *abstractInterceptor_;
+    std::shared_ptr<contracts::IRequestInterceptor> abstractInterceptor_;
 };
 
 }  // namespace
 
-QtWebEngineProfile::QtWebEngineProfile(QObject *parent)
+QtWebEngineProfile::QtWebEngineProfile(
+    const QString &storageName,
+    QObject *parent)
     : IWebProfile(parent)
 {
-    profile_ = new QWebEngineProfile(this);
+    freezeWebEngineEnvironment();
+    profile_ = storageName.isEmpty()
+        ? new QWebEngineProfile(this)
+        : new QWebEngineProfile(storageName, this);
+    defaultUserAgent_ = profile_->httpUserAgent();
+    cacheTimeout_.setSingleShot(true);
+    cacheTimeout_.setInterval(30000);
+    connect(&cacheTimeout_, &QTimer::timeout, this, [this] {
+        const auto callbacks = std::exchange(cacheWaiters_, {});
+        for (const auto &callback : callbacks) if (callback) callback(false);
+    });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    connect(profile_, &QWebEngineProfile::clearHttpCacheCompleted, this, [this] {
+        cacheTimeout_.stop();
+        clearingCache_ = false;
+        const auto callbacks = std::exchange(cacheWaiters_, {});
+        for (const auto &callback : callbacks) if (callback) callback(true);
+    });
+#endif
+
+    if (profile_->cookieStore()) {
+        connect(profile_->cookieStore(), &QWebEngineCookieStore::cookieAdded,
+                this, &contracts::IWebProfile::cookieAdded);
+    }
 
     // Forward native download requests to the abstraction
     connect(profile_, &QWebEngineProfile::downloadRequested, this, [this](auto *download) {
-        bool accepted = false;
-        QString downloadDir;
-        emit this->downloadRequested(download->url(), download->downloadFileName(), accepted, downloadDir);
+        downloads_.insert(download);
+        connect(download, &QObject::destroyed, this, [this, download] { downloads_.remove(download); });
+        contracts::DownloadRequest request;
+        request.id = QUuid::createUuid();
+        request.url = download->url();
+        request.suggestedFileName = download->downloadFileName();
+        request.mimeType = download->mimeType();
+        emit this->downloadRequested(request);
         
-        if (!accepted) {
+        if (!request.accepted) {
             download->cancel();
         } else {
-            if (!downloadDir.isEmpty()) {
-                download->setDownloadDirectory(downloadDir);
+            if (!request.targetDirectory.isEmpty()) {
+                download->setDownloadDirectory(request.targetDirectory);
             }
+            if (!request.targetFileName.isEmpty()) {
+                download->setDownloadFileName(request.targetFileName);
+            }
+            const QUuid requestId = request.id;
+            const QUrl requestUrl = request.url;
+            auto emitted = std::make_shared<bool>(false);
+            connect(download, &QWebEngineDownloadRequest::isFinishedChanged, this, [this, download, requestId, requestUrl, emitted]() {
+                if (*emitted) {
+                    return;
+                }
+                if (download->state() == QWebEngineDownloadRequest::DownloadInProgress) {
+                    return;
+                }
+                *emitted = true;
+                contracts::DownloadResult result;
+                result.id = requestId;
+                result.url = requestUrl;
+                if (download->state() == QWebEngineDownloadRequest::DownloadCompleted) {
+                    result.localPath = QDir(download->downloadDirectory()).filePath(download->downloadFileName());
+                    result.success = true;
+                } else {
+                    result.success = false;
+                }
+                emit this->downloadFinished(result);
+            });
             download->accept();
         }
     });
@@ -119,20 +177,40 @@ void QtWebEngineProfile::setSpellCheckLanguages(const QStringList &languages)
     profile_->setSpellCheckLanguages(languages);
 }
 
+QString QtWebEngineProfile::httpUserAgent() const
+{
+    return profile_->httpUserAgent();
+}
+
+QString QtWebEngineProfile::defaultHttpUserAgent() const
+{
+    return defaultUserAgent_;
+}
+
 void QtWebEngineProfile::setHttpUserAgent(const QString &userAgent)
 {
     profile_->setHttpUserAgent(userAgent);
 }
 
-void QtWebEngineProfile::setUrlRequestInterceptor(contracts::IRequestInterceptor *interceptor)
+void QtWebEngineProfile::setHttpAcceptLanguage(const QString &language)
 {
-    if (!interceptor) {
-        profile_->setUrlRequestInterceptor(nullptr);
-        return;
-    }
+    profile_->setHttpAcceptLanguage(language);
+}
 
-    auto *nativeInterceptor = new NativeRequestInterceptor(interceptor, this);
-    profile_->setUrlRequestInterceptor(nativeInterceptor);
+void QtWebEngineProfile::setPersistSessionCookies(bool persist)
+{
+    profile_->setPersistentCookiesPolicy(
+        persist
+            ? QWebEngineProfile::ForcePersistentCookies
+            : QWebEngineProfile::AllowPersistentCookies);
+}
+
+void QtWebEngineProfile::setUrlRequestInterceptor(std::shared_ptr<contracts::IRequestInterceptor> interceptor)
+{
+    auto *previous = nativeInterceptor_;
+    nativeInterceptor_ = interceptor ? new NativeRequestInterceptor(std::move(interceptor), this) : nullptr;
+    profile_->setUrlRequestInterceptor(nativeInterceptor_);
+    if (previous) previous->deleteLater();
 }
 
 void QtWebEngineProfile::deleteAllCookies()
@@ -140,6 +218,26 @@ void QtWebEngineProfile::deleteAllCookies()
     if (profile_->cookieStore()) {
         profile_->cookieStore()->deleteAllCookies();
     }
+}
+
+void QtWebEngineProfile::clearHttpCache(std::function<void(bool)> done)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    if (done) cacheWaiters_.append(std::move(done));
+    if (clearingCache_) return;
+    clearingCache_ = true;
+    cacheTimeout_.start();
+    profile_->clearHttpCache();
+#else
+    profile_->clearHttpCache();
+    if (done) QTimer::singleShot(0, this, [done] { done(false); });
+#endif
+}
+
+void QtWebEngineProfile::cancelDownloads()
+{
+    const auto downloads = downloads_;
+    for (auto *download : downloads) if (!download->isFinished()) download->cancel();
 }
 
 }  // namespace seb::browser

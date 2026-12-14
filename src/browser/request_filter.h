@@ -1,8 +1,10 @@
 #pragma once
-#include "../seb_settings.h"
+#include "../settings/Browser/FilterSettings.h"
 
-#include <QRegularExpression>
-#include <QVector>
+#include "filters/rules/i_rule.h"
+
+#include <memory>
+#include <vector>
 
 #include "contracts/i_request_interceptor.h"
 
@@ -21,23 +23,23 @@ enum class FilterDecision
 class RequestFilter
 {
 public:
-    explicit RequestFilter(const seb::FilterSettings &settings);
+    explicit RequestFilter(const seb::settings::browser::FilterSettings &settings);
 
     FilterDecision evaluate(const QUrl &url, contracts::ResourceType resourceType) const;
 
 private:
-    struct CompiledRule
+    struct LoadedRule
     {
-        QRegularExpression expression;
-        seb::FilterResult result = seb::FilterResult::Block;
+        std::unique_ptr<filters::rules::IRule> rule;
+        seb::settings::browser::filter::FilterResult result =
+            seb::settings::browser::filter::FilterResult::Block;
     };
 
-    static QRegularExpression compileRule(const seb::FilterRuleSettings &rule);
     static bool isMainRequest(contracts::ResourceType resourceType);
 
-    seb::FilterSettings settings_;
-    QVector<CompiledRule> allowRules_;
-    QVector<CompiledRule> blockRules_;
+    seb::settings::browser::FilterSettings settings_;
+    std::vector<LoadedRule> allowRules_;
+    std::vector<LoadedRule> blockRules_;
 };
 
 }  // namespace seb::browser
