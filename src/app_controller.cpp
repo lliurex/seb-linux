@@ -1,6 +1,7 @@
 #include "app_controller.h"
 
 #include "browser_window.h"
+#include "browser/configuration_resource_detector.h"
 #include "browser/engines/engine_factory.h"
 #include "browser/webengine_environment.h"
 #include "browser/contracts/i_engine_provider.h"
@@ -690,12 +691,14 @@ bool AppController::launch(const QString &resource, QString *error)
         }
 
         if (status == seb::configuration::contracts::LoadStatus::LoadWithBrowser) {
+            const QUrl browserUrl = seb::browser::ConfigurationResourceDetector::downloadUrl(targetResource);
             sessionConfiguration_.isBrowserResource = true;
             settings.Applications.Blacklist.clear();
             settings.Applications.Whitelist.clear();
+            settings.Browser.AllowConfigurationDownloads = true;
             settings.Browser.DeleteCacheOnShutdown = false;
             settings.Browser.DeleteCookiesOnShutdown = false;
-            settings.Browser.StartUrl = targetResource.toString();
+            settings.Browser.StartUrl = browserUrl.toString();
             settings.Display.AllowedDisplays = 10;
             settings.Display.IgnoreError = true;
             settings.Display.InternalDisplayOnly = false;
@@ -923,6 +926,7 @@ bool AppController::commitSettings(
             hasQuitPassword,
             settings.Security.VerifySessionIntegrity,
             error)) {
+        security_->stopMonitoring();
         if (error && !error->isEmpty())
             QMessageBox::critical(mainWindow_, QStringLiteral("Session integrity check failed"), *error);
         return false;
@@ -959,7 +963,13 @@ bool AppController::commitSettings(
     BrowserWindow *nextWindow = nextSession->createWindow(nextSession->initialUrl(), true);
     runtimeWindow_->setStatusText(QStringLiteral("Opening secure browser window"));
 
-    nextWindow->show();
+    if (nextSession->isKioskMode() || settings.Browser.MainWindow.FullScreenMode) {
+        nextWindow->showFullScreen();
+    } else {
+        nextWindow->show();
+    }
+    nextWindow->raise();
+    nextWindow->activateWindow();
     runtimeWindow_->hide();
 
     mainWindow_ = nextWindow;
