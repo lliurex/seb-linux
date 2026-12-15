@@ -1,12 +1,6 @@
-seb-linux (0.6.2) noble; urgency=medium
+seb-linux (0.6.2) jammy; urgency=medium
 
   * Initial working release
 
  -- Juanma1980 <juanma1980@gmail.com>  Mon, 14 Dec 2026 12:27:50 +0100
-
-seb-linux (0.1) noble; urgency=medium
-
-  * Initial release
-
- -- Juanma1980 <juanma1980@gmail.com>  Fri, 06 Feb 2026 07:04:27 +0100
 
