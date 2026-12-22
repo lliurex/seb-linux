@@ -1,0 +1,84 @@
+--- a/src/security/security_service.h
++++ b/src/security/security_service.h
+@@ -19,6 +19,7 @@
+     bool configure(const seb::settings::AppSettings &settings, QString *error = nullptr);
+     bool isVirtualMachine() const;
+ 	bool isCursorVerified() const;
++	bool isPrivilegedServiceRunning() const;
+     bool isDebuggerAttached() const;
+ 
+     void startMonitoring();
+--- a/src/security/security_service.cpp
++++ b/src/security/security_service.cpp
+@@ -11,6 +11,8 @@
+ #include <QThread>
+ #include <unistd.h>
+ #include <sys/stat.h>
++#include <systemd/sd-bus.h>
++
+ 
+ namespace seb::security {
+ namespace {
+@@ -131,6 +133,41 @@
+     return true;
+ }
+ 
++bool SecurityService::isPrivilegedServiceRunning() const
++{
++	sd_bus_message *msg=NULL, *reply=NULL;
++	sd_bus *bus=NULL;
++	int r;
++	r=sd_bus_open_system(&bus);
++	if (r<0)
++		return(false);
++	r=sd_bus_message_new_method_call(bus,
++									&reply,
++									"org.freedesktop.systemd1",
++									"/org/freedesktop/systemd1",
++									"org.freedesktop.systemd1.Manager",
++									"GetUnit"
++	);
++	sd_bus_message_append(reply,"ss","seb-privileged.service");
++	sd_bus_send(bus,msg,NULL);
++	const char *unit_path;
++	sd_bus_message_read(msg,"ss",&unit_path);
++	r=sd_bus_message_new_method_call(bus,
++									&reply,
++									"org.freedesktop.systemd1",
++									unit_path,
++									"org.freedesktop.DBus.Properties",
++									"Get"
++	);
++	sd_bus_message_append(msg,"ss","org.freedesktop.systemd1.Unit","ActiveState");
++	sd_bus_send(bus,msg,NULL);
++	const char *value;
++	sd_bus_message_enter_container(msg,'v',NULL);
++	sd_bus_message_read(msg,"ss",&value);
++	sd_bus_message_exit_container(msg);
++    return true;
++}
++
+ bool SecurityService::isDebuggerAttached() const
+ {
+     const QString status = readFile(QStringLiteral("/proc/self/status"));
+@@ -198,8 +235,8 @@
+         return reject(error, QStringLiteral("This exam does not permit virtual machines."));
+     if (settings.Security.VerifyCursorConfiguration && !isCursorVerified())
+         return reject(error, QStringLiteral("Cursor integrity verification failed."));
+-    if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Mandatory)
+-        return reject(error, QStringLiteral("This exam requires a privileged SEB service, which is unavailable on Linux."));
++    if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Mandatory && !isPrivilegedServiceRunning())
++        return reject(error, QStringLiteral("This exam requires the privileged SEB service, which is not running."));
+     if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Optional &&
+         (settings.Service.DisableUserLock || settings.Service.DisableUserSwitch || settings.Service.DisableChromeNotifications ||
+          settings.Service.DisableEaseOfAccessOptions || settings.Service.DisableFindPrinter || settings.Service.DisableNetworkOptions ||
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -447,6 +447,7 @@
+     Qt6::Xml
+     z
+     crypto
++	systemd
+ )
+ 
+ if(SEB_HAS_QTWEBENGINE)
