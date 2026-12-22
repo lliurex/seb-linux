@@ -10,58 +10,70 @@
      void startMonitoring();
 --- a/src/security/security_service.cpp
 +++ b/src/security/security_service.cpp
-@@ -11,6 +11,8 @@
+@@ -11,6 +11,7 @@
  #include <QThread>
  #include <unistd.h>
  #include <sys/stat.h>
 +#include <systemd/sd-bus.h>
-+
  
  namespace seb::security {
  namespace {
-@@ -131,6 +133,41 @@
+@@ -131,6 +132,54 @@
      return true;
  }
  
 +bool SecurityService::isPrivilegedServiceRunning() const
 +{
-+	sd_bus_message *msg=NULL, *reply=NULL;
++    sd_bus_error error = SD_BUS_ERROR_NULL;
++	sd_bus_message *reply=NULL;
 +	sd_bus *bus=NULL;
-+	int r;
-+	r=sd_bus_open_system(&bus);
++	int r=sd_bus_open_system(&bus);
 +	if (r<0)
-+		return(false);
-+	r=sd_bus_message_new_method_call(bus,
-+									&reply,
-+									"org.freedesktop.systemd1",
-+									"/org/freedesktop/systemd1",
-+									"org.freedesktop.systemd1.Manager",
-+									"GetUnit"
-+	);
-+	sd_bus_message_append(reply,"ss","seb-privileged.service");
-+	sd_bus_send(bus,msg,NULL);
-+	const char *unit_path;
-+	sd_bus_message_read(msg,"ss",&unit_path);
-+	r=sd_bus_message_new_method_call(bus,
-+									&reply,
-+									"org.freedesktop.systemd1",
-+									unit_path,
-+									"org.freedesktop.DBus.Properties",
-+									"Get"
-+	);
-+	sd_bus_message_append(msg,"ss","org.freedesktop.systemd1.Unit","ActiveState");
-+	sd_bus_send(bus,msg,NULL);
-+	const char *value;
-+	sd_bus_message_enter_container(msg,'v',NULL);
-+	sd_bus_message_read(msg,"ss",&value);
-+	sd_bus_message_exit_container(msg);
-+    return true;
++		return false;
++
++    r = sd_bus_call_method(
++        bus,
++        "org.freedesktop.systemd1",
++        "/org/freedesktop/systemd1",
++        "org.freedesktop.systemd1.Manager",
++        "GetUnit",
++        &error, &reply,
++        "s", "seb-privileged.service");
++
++    if (r < 0)
++		return false;
++
++    sd_bus_error_free(&error);
++    const char* path = nullptr;
++    r = sd_bus_message_read(reply, "o", &path);
++    if (r < 0)
++		return false;
++
++    r = sd_bus_get_property(
++        bus,
++        "org.freedesktop.systemd1",
++        path,
++        "org.freedesktop.systemd1.Unit",
++        "ActiveState",
++        &error, &reply,
++        "s");
++
++    if (r < 0)
++		return false;
++    sd_bus_error_free(&error);
++
++    const char* state = nullptr;
++    r = sd_bus_message_read(reply, "s", &state);
++    if (r < 0)
++		return false;
++
++    return std::string(state) == "active";
 +}
 +
  bool SecurityService::isDebuggerAttached() const
  {
      const QString status = readFile(QStringLiteral("/proc/self/status"));
-@@ -198,8 +235,8 @@
+@@ -198,8 +247,8 @@
          return reject(error, QStringLiteral("This exam does not permit virtual machines."));
      if (settings.Security.VerifyCursorConfiguration && !isCursorVerified())
          return reject(error, QStringLiteral("Cursor integrity verification failed."));
