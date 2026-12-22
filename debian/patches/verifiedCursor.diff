@@ -1,39 +1,16 @@
-Description: Enables cursor verification under linux
- ATM this patch makes a bunch of simple checks,
- a best effort to ensure that the user isn't using
- a custom cursor theme but the system-wide configured
-Author: juanma1980 <juanma1980@disroot.org>
-Origin: other, https://github.com/lliurex/seb-browser
-Bug: xxxxx
-Bug-<Vendor>: xxxxx
-Forwarded: xxxxx
-Applied-Upstream: xxxxx
-Reviewed-by: xxxxx
-Last-Update: 2026-12-17 
----
-This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
---- a/src/security/security_service.cpp
-+++ b/src/security/security_service.cpp
-@@ -1,6 +1,7 @@
- #include "security_service.h"
- 
- #include <QFile>
-+#include <QTextStream>
- #include <QDir>
- #include <QFileInfo>
- #include <QGuiApplication>
-@@ -9,6 +10,7 @@
- #include <QStandardPaths>
- #include <QThread>
- #include <unistd.h>
+--- /dev/null
++++ b/src/security/cursor_integrity.cpp
+@@ -0,0 +1,99 @@
++#include "cursor_integrity.h"
++
 +#include <sys/stat.h>
- 
- namespace seb::security {
- namespace {
-@@ -30,6 +32,65 @@
-     if (error) *error = message;
-     return false;
- }
++#include <QFile>
++#include <QStandardPaths>
++#include <QDir>
++#include <QFileInfo>
++
++namespace seb::security {
++namespace {
 +
 +bool isSystemOwned(const QString &path)
 +{
@@ -91,17 +68,19 @@ This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
 +        return false;
 +    return verifyCursorTheme(environment.value(QStringLiteral("XCURSOR_THEME"), QStringLiteral("default")), origin);
 +}
++};
 +
++cursorIntegrity::cursorIntegrity()
++{
++	return;
++}
 +
- }
- 
- SecurityService::SecurityService(QObject *parent) : QObject(parent)
-@@ -49,6 +110,27 @@
-     return false;
- }
- 
++cursorIntegrity::~cursorIntegrity()
++{
++	return;
++}
 +
-+bool SecurityService::isCursorVerified() const
++bool cursorIntegrity::isCursorVerified() const
 +{
 +    QHash<QString, QString> own;
 +    for (const auto &variable : {QStringLiteral("XCURSOR_PATH"), QStringLiteral("XCURSOR_THEME")})
@@ -120,11 +99,52 @@ This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
 +    }
 +    return true;
 +}
++};
+--- /dev/null
++++ b/src/security/cursor_integrity.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include <QObject>
++#include <QProcess>
++#include <QStringList>
++#include <QTimerEvent>
++#include "settings/AppSettings.h"
++
++namespace seb::security {
++
++class cursorIntegrity
++{
++public:
++    explicit cursorIntegrity();
++    ~cursorIntegrity();
++	bool isCursorVerified() const;
++
++};
++
++}
+--- a/src/security/security_service.cpp
++++ b/src/security/security_service.cpp
+@@ -1,4 +1,5 @@
+ #include "security_service.h"
++#include "cursor_integrity.h"
+ 
+ #include <QFile>
+ #include <QDir>
+@@ -49,6 +50,12 @@
+     return false;
+ }
+ 
++bool SecurityService::isCursorVerified() const
++{
++	cursorIntegrity CursorIntegrity;
++	return CursorIntegrity.isCursorVerified();
++}
 +
  bool SecurityService::isDebuggerAttached() const
  {
      const QString status = readFile(QStringLiteral("/proc/self/status"));
-@@ -114,8 +196,8 @@
+@@ -114,8 +121,8 @@
      if (isDebuggerAttached()) return reject(error, QStringLiteral("A debugger is attached to Safe Exam Browser."));
      if (settings.Security.VirtualMachinePolicy == seb::settings::security::VirtualMachinePolicy::Deny && isVirtualMachine())
          return reject(error, QStringLiteral("This exam does not permit virtual machines."));
@@ -145,3 +165,21 @@ This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
      bool isDebuggerAttached() const;
  
      void startMonitoring();
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -188,6 +188,7 @@
+     src/ui/runtime_window.cpp
+     src/ui/seb_taskbar.cpp
+     src/seb_session.cpp
++    src/security/cursor_integrity.cpp
+     src/security/security_service.cpp
+     src/security/session_integrity_store.cpp
+     src/server/parser.cpp
+@@ -405,6 +406,7 @@
+     src/ui/runtime_window.h
+     src/ui/seb_taskbar.h
+     src/seb_session.h
++    src/security/cursor_integrity.h
+     src/security/security_service.h
+     src/security/session_integrity_store.h
+     src/server/contracts/server_response.h

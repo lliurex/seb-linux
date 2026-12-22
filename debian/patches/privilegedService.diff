@@ -1,28 +1,23 @@
---- a/src/security/security_service.h
-+++ b/src/security/security_service.h
-@@ -19,6 +19,7 @@
-     bool configure(const seb::settings::AppSettings &settings, QString *error = nullptr);
-     bool isVirtualMachine() const;
- 	bool isCursorVerified() const;
-+	bool isPrivilegedServiceRunning() const;
-     bool isDebuggerAttached() const;
- 
-     void startMonitoring();
---- a/src/security/security_service.cpp
-+++ b/src/security/security_service.cpp
-@@ -11,6 +11,7 @@
- #include <QThread>
- #include <unistd.h>
- #include <sys/stat.h>
+--- /dev/null
++++ b/src/security/privileged_service.cpp
+@@ -0,0 +1,64 @@
++#include "privileged_service.h"
++
 +#include <systemd/sd-bus.h>
- 
- namespace seb::security {
- namespace {
-@@ -131,6 +132,54 @@
-     return true;
- }
- 
-+bool SecurityService::isPrivilegedServiceRunning() const
++
++namespace seb::security {
++
++privilegedService::privilegedService()
++{
++	return;
++}
++
++privilegedService::~privilegedService()
++{
++	return;
++}
++
++bool privilegedService::isPrivilegedServiceRunning() const
 +{
 +    sd_bus_error error = SD_BUS_ERROR_NULL;
 +	sd_bus_message *reply=NULL;
@@ -69,28 +64,28 @@
 +
 +    return std::string(state) == "active";
 +}
++};
+--- /dev/null
++++ b/src/security/privileged_service.h
+@@ -0,0 +1,21 @@
++#pragma once
 +
- bool SecurityService::isDebuggerAttached() const
- {
-     const QString status = readFile(QStringLiteral("/proc/self/status"));
-@@ -198,8 +247,8 @@
-         return reject(error, QStringLiteral("This exam does not permit virtual machines."));
-     if (settings.Security.VerifyCursorConfiguration && !isCursorVerified())
-         return reject(error, QStringLiteral("Cursor integrity verification failed."));
--    if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Mandatory)
--        return reject(error, QStringLiteral("This exam requires a privileged SEB service, which is unavailable on Linux."));
-+    if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Mandatory && !isPrivilegedServiceRunning())
-+        return reject(error, QStringLiteral("This exam requires the privileged SEB service, which is not running."));
-     if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Optional &&
-         (settings.Service.DisableUserLock || settings.Service.DisableUserSwitch || settings.Service.DisableChromeNotifications ||
-          settings.Service.DisableEaseOfAccessOptions || settings.Service.DisableFindPrinter || settings.Service.DisableNetworkOptions ||
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -447,6 +447,7 @@
-     Qt6::Xml
-     z
-     crypto
-+	systemd
- )
- 
- if(SEB_HAS_QTWEBENGINE)
++#include <QObject>
++#include <QProcess>
++#include <QStringList>
++#include <QTimerEvent>
++#include "settings/AppSettings.h"
++
++namespace seb::security {
++
++class privilegedService
++{
++public:
++    explicit privilegedService();
++    ~privilegedService();
++	bool isPrivilegedServiceRunning() const;
++
++};
++
++}
++
