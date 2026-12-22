@@ -22,16 +22,15 @@ This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
  #include <QDir>
  #include <QFileInfo>
  #include <QGuiApplication>
-@@ -9,6 +10,8 @@
+@@ -9,6 +10,7 @@
  #include <QStandardPaths>
  #include <QThread>
  #include <unistd.h>
 +#include <sys/stat.h>
-+
  
  namespace seb::security {
  namespace {
-@@ -30,6 +33,65 @@
+@@ -30,6 +32,65 @@
      if (error) *error = message;
      return false;
  }
@@ -97,7 +96,7 @@ This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
  }
  
  SecurityService::SecurityService(QObject *parent) : QObject(parent)
-@@ -49,6 +111,27 @@
+@@ -49,6 +110,27 @@
      return false;
  }
  
@@ -125,7 +124,7 @@ This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
  bool SecurityService::isDebuggerAttached() const
  {
      const QString status = readFile(QStringLiteral("/proc/self/status"));
-@@ -114,8 +197,8 @@
+@@ -114,8 +196,8 @@
      if (isDebuggerAttached()) return reject(error, QStringLiteral("A debugger is attached to Safe Exam Browser."));
      if (settings.Security.VirtualMachinePolicy == seb::settings::security::VirtualMachinePolicy::Deny && isVirtualMachine())
          return reject(error, QStringLiteral("This exam does not permit virtual machines."));
