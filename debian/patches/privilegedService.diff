@@ -1,3 +1,17 @@
+Description: Checks if SEB privileged service is running
+ Some of SEB's functionalities must be provided through
+ a privileged system service. This patchs adds a test
+ to check if the service is running
+Author: juanma1980 <juanma1980@disroot.org>
+Origin: other, https://github.com/lliurex/seb-browser
+Bug: xxxxx
+Bug-<Vendor>: xxxxx
+Forwarded: xxxxx
+Applied-Upstream: xxxxx
+Reviewed-by: xxxxx
+Last-Update: 2026-12-23 <YYYY-MM-DD, last update of the meta-information, optional>
+---
+This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
 --- /dev/null
 +++ b/src/security/privileged_service.cpp
 @@ -0,0 +1,64 @@

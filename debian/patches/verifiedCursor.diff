@@ -1,3 +1,17 @@
+Description: Test cursor integrity for SEB
+ The cursor theme must be from system, not from user.
+ Also the inheritance must have no more than 8 levels
+ Mainly is an adaptation of Nuzzzen'S work
+Author: juanma1980 <juanma1980@disroot.org>
+Origin: other, https://github.com/lliurex/seb-browser
+Bug: xxxxx
+Bug-<Vendor>: xxxxx
+Forwarded: xxxxx
+Applied-Upstream: xxxxx
+Reviewed-by: xxxxx
+Last-Update: 2026-12-23 <YYYY-MM-DD, last update of the meta-information, optional>
+---
+This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
 --- /dev/null
 +++ b/src/security/cursor_integrity.cpp
 @@ -0,0 +1,99 @@
