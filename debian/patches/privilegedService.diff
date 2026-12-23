@@ -132,3 +132,29 @@
      bool isDebuggerAttached() const;
  
      void startMonitoring();
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -189,6 +189,7 @@
+     src/ui/seb_taskbar.cpp
+     src/seb_session.cpp
+     src/security/cursor_integrity.cpp
++    src/security/privileged_service.cpp
+     src/security/security_service.cpp
+     src/security/session_integrity_store.cpp
+     src/server/parser.cpp
+@@ -407,6 +408,7 @@
+     src/ui/seb_taskbar.h
+     src/seb_session.h
+     src/security/cursor_integrity.h
++    src/security/privileged_service.h
+     src/security/security_service.h
+     src/security/session_integrity_store.h
+     src/server/contracts/server_response.h
+@@ -449,6 +451,7 @@
+     Qt6::Xml
+     z
+     crypto
++	systemd
+ )
+ 
+ if(SEB_HAS_QTWEBENGINE)
