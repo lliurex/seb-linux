@@ -89,3 +89,46 @@
 +
 +}
 +
+--- a/src/security/security_service.cpp
++++ b/src/security/security_service.cpp
+@@ -1,5 +1,6 @@
+ #include "security_service.h"
+ #include "cursor_integrity.h"
++#include "privileged_service.h"
+ 
+ #include <QFile>
+ #include <QDir>
+@@ -56,6 +57,12 @@
+ 	return CursorIntegrity.isCursorVerified();
+ }
+ 
++bool SecurityService::isPrivilegedServiceRunning() const
++{
++	privilegedService PrivilegedService;
++	return PrivilegedService.isPrivilegedServiceRunning();
++}
++
+ bool SecurityService::isDebuggerAttached() const
+ {
+     const QString status = readFile(QStringLiteral("/proc/self/status"));
+@@ -123,8 +130,8 @@
+         return reject(error, QStringLiteral("This exam does not permit virtual machines."));
+     if (settings.Security.VerifyCursorConfiguration && !isCursorVerified())
+         return reject(error, QStringLiteral("Cursor integrity verification failed."));
+-    if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Mandatory)
+-        return reject(error, QStringLiteral("This exam requires a privileged SEB service, which is unavailable on Linux."));
++    if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Mandatory && !isPrivilegedServiceRunning())
++        return reject(error, QStringLiteral("This exam requires the privileged SEB service, which is not running."));
+     if (!settings.Service.IgnoreService && settings.Service.Policy == seb::settings::service::ServicePolicy::Optional &&
+         (settings.Service.DisableUserLock || settings.Service.DisableUserSwitch || settings.Service.DisableChromeNotifications ||
+          settings.Service.DisableEaseOfAccessOptions || settings.Service.DisableFindPrinter || settings.Service.DisableNetworkOptions ||
+--- a/src/security/security_service.h
++++ b/src/security/security_service.h
+@@ -19,6 +19,7 @@
+     bool configure(const seb::settings::AppSettings &settings, QString *error = nullptr);
+     bool isVirtualMachine() const;
+ 	bool isCursorVerified() const;
++	bool isPrivilegedServiceRunning() const;
+     bool isDebuggerAttached() const;
+ 
+     void startMonitoring();
